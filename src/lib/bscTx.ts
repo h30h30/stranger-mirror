@@ -1,3 +1,5 @@
+import { formatUnits } from "viem";
+
 export interface Erc20TransferLog {
   tokenAddress: string;
   tokenSymbol: string;
@@ -52,32 +54,56 @@ interface RpcResponse<T> {
   error?: { message?: string };
 }
 
+interface TokenMeta {
+  symbol: string;
+  decimals: number;
+}
+
+interface ResolvedTokenMeta {
+  symbol: string;
+  decimals: number | null;
+}
+
 const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/;
 const ERC20_TRANSFER_TOPIC =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const ERC20_DECIMALS_SELECTOR = "0x313ce567";
+const ERC20_SYMBOL_SELECTOR = "0x95d89b41";
+const MAX_UNKNOWN_TOKEN_LOOKUPS = 3;
 
-// Binance-Peg stablecoins on BNB Smart Chain Mainnet both use 18 decimals.
-const KNOWN_BSC_TOKENS: Record<string, { symbol: string; decimals: number }> = {
+// Common BNB Smart Chain Mainnet tokens (lowercased addresses).
+const KNOWN_BSC_TOKENS: Record<string, TokenMeta> = {
   "0x55d398326f99059ff775485246999027b3197955": { symbol: "USDT", decimals: 18 },
   "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": { symbol: "USDC", decimals: 18 },
-  "0xe9e7cea3dedca5984780bafc599bd69add087d56": { symbol: "BUSD", decimals: 18 },
   "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c": { symbol: "WBNB", decimals: 18 },
+  "0xe9e7cea3dedca5984780bafc599bd69add087d56": { symbol: "BUSD", decimals: 18 },
+  "0xc5f0f7b66764f6ec8c8dff7ba683102295e16409": { symbol: "FDUSD", decimals: 18 },
+  "0x2170ed0880ac9a755fd29b2688956bd959f933f8": { symbol: "ETH", decimals: 18 },
+  "0x7130d2a12b9bcbfae4f2634d864a1df1ce3ead9c": { symbol: "BTCB", decimals: 18 },
 };
 
-function formatUnitsExact(raw: bigint, decimals: number, maxFraction = 6): string {
-  const base = 10n ** BigInt(decimals);
-  const whole = raw / base;
-  const frac = raw % base;
-  const wholeStr = whole.toLocaleString("en-US");
-  if (frac === 0n) return wholeStr;
+function formatHumanUnits(
+  raw: bigint,
+  decimals: number,
+  maxFraction = 4
+): string {
+  const formatted = formatUnits(raw, decimals);
+  const [intPart, fracPart = ""] = formatted.split(".");
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-  const fracStr = frac
-    .toString()
-    .padStart(decimals, "0")
-    .slice(0, maxFraction)
-    .replace(/0+$/, "");
+  if (!fracPart) return groupedInt;
 
-  return fracStr ? `${wholeStr}.${fracStr}` : wholeStr;
+  const trimmedFrac = fracPart.slice(0, maxFraction).replace(/0+$/, "");
+  if (trimmedFrac) {
+    return `${groupedInt}.${trimmedFrac}`;
+  }
+
+  // Non-zero dust smaller than the displayed fractional precision.
+  if (raw > 0n && groupedInt === "0") {
+    return `<0.${"0".repeat(Math.max(0, maxFraction - 1))}1`;
+  }
+
+  return groupedInt;
 }
 
 function hexToBigIntSafe(hex?: string | null): bigint {
@@ -86,6 +112,84 @@ function hexToBigIntSafe(hex?: string | null): bigint {
     return BigInt(hex);
   } catch {
     return 0n;
+  }
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const even = clean.length % 2 === 0 ? clean : `0${clean}`;
+  const out = new Uint8Array(even.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(even.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function sanitizeSymbol(raw: string): string | null {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 32 && code !== 127) {
+      out += raw[i];
+    }
+  }
+  const cleaned = out.trim().slice(0, 24);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function decodeAbiSymbol(resultHex?: string | null): string | null {
+  if (!resultHex || !resultHex.startsWith("0x") || resultHex.length <= 2) {
+    return null;
+  }
+
+  const clean = resultHex.slice(2);
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+
+  try {
+    // Standard ABI-encoded dynamic string: offset (32B) + length (32B) + UTF-8 data.
+    if (clean.length >= 128) {
+      const offsetBytes = Number(BigInt(`0x${clean.slice(0, 64)}`));
+      const offsetChars = offsetBytes * 2;
+      if (offsetBytes >= 32 && offsetChars + 64 <= clean.length) {
+        const lengthBytes = Number(
+          BigInt(`0x${clean.slice(offsetChars, offsetChars + 64)}`)
+        );
+        const dataStart = offsetChars + 64;
+        const dataEnd = dataStart + lengthBytes * 2;
+        if (lengthBytes > 0 && lengthBytes <= 128 && dataEnd <= clean.length) {
+          return sanitizeSymbol(
+            decoder.decode(hexToBytes(clean.slice(dataStart, dataEnd)))
+          );
+        }
+      }
+    }
+
+    // Fallback for fixed bytes32 symbol() implementations.
+    if (clean.length === 64) {
+      const bytes = hexToBytes(clean);
+      let end = bytes.length;
+      while (end > 0 && bytes[end - 1] === 0) end--;
+      if (end > 0) {
+        return sanitizeSymbol(decoder.decode(bytes.slice(0, end)));
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function decodeDecimals(resultHex?: string | null): number | null {
+  if (!resultHex || !resultHex.startsWith("0x") || resultHex.length <= 2) {
+    return null;
+  }
+  try {
+    const val = BigInt(resultHex);
+    if (val < 0n || val > 77n) return null;
+    return Number(val);
+  } catch {
+    return null;
   }
 }
 
@@ -117,8 +221,59 @@ async function rpcCall<T>(
   return data.result ?? null;
 }
 
-function parseErc20Transfers(logs: RpcReceiptLog[]): Erc20TransferLog[] {
-  const out: Erc20TransferLog[] = [];
+async function ethCallSafe(
+  rpcUrl: string,
+  to: string,
+  data: string,
+  id: number
+): Promise<string | null> {
+  try {
+    const res = await rpcCall<string>(
+      rpcUrl,
+      "eth_call",
+      [{ to, data }, "latest"],
+      id
+    );
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveUnknownTokenMeta(
+  rpcUrl: string,
+  tokenAddresses: string[]
+): Promise<Map<string, ResolvedTokenMeta>> {
+  const resolved = new Map<string, ResolvedTokenMeta>();
+  const targets = tokenAddresses.slice(0, MAX_UNKNOWN_TOKEN_LOOKUPS);
+
+  await Promise.all(
+    targets.map(async (address, idx) => {
+      const [decimalsHex, symbolHex] = await Promise.all([
+        ethCallSafe(rpcUrl, address, ERC20_DECIMALS_SELECTOR, 10 + idx * 2),
+        ethCallSafe(rpcUrl, address, ERC20_SYMBOL_SELECTOR, 11 + idx * 2),
+      ]);
+
+      const decimals = decodeDecimals(decimalsHex);
+      const symbol = decodeAbiSymbol(symbolHex) ?? "TOKEN";
+      resolved.set(address, { symbol, decimals });
+    })
+  );
+
+  return resolved;
+}
+
+async function parseErc20Transfers(
+  rpcUrl: string,
+  logs: RpcReceiptLog[]
+): Promise<Erc20TransferLog[]> {
+  const candidates: Array<{
+    tokenAddress: string;
+    from: string;
+    to: string;
+    value: bigint;
+  }> = [];
+
   for (const log of logs) {
     const topics = log.topics || [];
     if (
@@ -129,26 +284,50 @@ function parseErc20Transfers(logs: RpcReceiptLog[]): Erc20TransferLog[] {
       continue;
     }
 
-    const tokenAddress = log.address.toLowerCase();
-    const tokenMeta = KNOWN_BSC_TOKENS[tokenAddress];
-    const value = hexToBigIntSafe(log.data);
-    const decimals = tokenMeta?.decimals ?? 18;
-    const tokenSymbol = tokenMeta?.symbol ?? "Token";
-
-    out.push({
-      tokenAddress,
-      tokenSymbol,
+    candidates.push({
+      tokenAddress: log.address.toLowerCase(),
       from: topicToAddress(topics[1]),
       to: topicToAddress(topics[2]),
-      rawValue: value.toString(),
-      formattedAmount: tokenMeta
-        ? `${formatUnitsExact(value, decimals)} ${tokenSymbol}`
-        : `${value.toString()} raw units`,
+      value: hexToBigIntSafe(log.data),
     });
 
-    if (out.length >= 6) break;
+    if (candidates.length >= 6) break;
   }
-  return out;
+
+  const unknownAddresses: string[] = [];
+  const seenUnknown = new Set<string>();
+  for (const item of candidates) {
+    if (!KNOWN_BSC_TOKENS[item.tokenAddress] && !seenUnknown.has(item.tokenAddress)) {
+      seenUnknown.add(item.tokenAddress);
+      unknownAddresses.push(item.tokenAddress);
+    }
+  }
+
+  const fetchedMeta =
+    unknownAddresses.length > 0
+      ? await resolveUnknownTokenMeta(rpcUrl, unknownAddresses)
+      : new Map<string, ResolvedTokenMeta>();
+
+  return candidates.map((item) => {
+    const meta =
+      KNOWN_BSC_TOKENS[item.tokenAddress] ?? fetchedMeta.get(item.tokenAddress);
+    const symbol = meta?.symbol ?? "TOKEN";
+    const decimals = meta?.decimals ?? null;
+
+    const formattedAmount =
+      decimals !== null
+        ? `${formatHumanUnits(item.value, decimals, 4)} ${symbol}`
+        : `${item.value.toString()} raw units`;
+
+    return {
+      tokenAddress: item.tokenAddress,
+      tokenSymbol: symbol,
+      from: item.from,
+      to: item.to,
+      rawValue: item.value.toString(),
+      formattedAmount,
+    };
+  });
 }
 
 export async function inspectBscTransaction(
@@ -177,10 +356,10 @@ export async function inspectBscTransaction(
   const methodSelector = input.length >= 10 ? input.slice(0, 10).toLowerCase() : null;
   const isContractCreation = !tx.to;
   const isContractCall = calldataBytes > 0 && !isContractCreation;
-  const bnbValue = `${formatUnitsExact(hexToBigIntSafe(tx.value), 18)} BNB`;
+  const bnbValue = `${formatHumanUnits(hexToBigIntSafe(tx.value), 18, 6)} BNB`;
 
   const logs = receipt?.logs || [];
-  const erc20Transfers = parseErc20Transfers(logs);
+  const erc20Transfers = await parseErc20Transfers(rpcUrl, logs);
 
   const blockHex = receipt?.blockNumber || tx.blockNumber || null;
   const blockNumber = blockHex ? Number(hexToBigIntSafe(blockHex)) : null;

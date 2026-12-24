@@ -212,8 +212,12 @@ export function CompareSection() {
                 <div className="erc20-logs">
                   <p className="label-micro">Public ERC-20 Transfer logs decoded</p>
                   {liveTx.erc20Transfers.map((tr, i) => (
-                    <div key={`${tr.tokenAddress}-${i}`} className="erc20-row mono">
-                      <span>{tr.formattedAmount}</span>
+                    <div
+                      key={`${tr.tokenAddress}-${i}`}
+                      className="erc20-row mono"
+                      title={`Token contract: ${tr.tokenAddress}`}
+                    >
+                      <strong>{tr.formattedAmount}</strong>
                       <span>
                         {shortAddr(tr.from)} to {shortAddr(tr.to)}
                       </span>

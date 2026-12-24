@@ -5,8 +5,7 @@ See what a stranger learns from your BNB wallet on BscScan, then send your next 
 ## Links
 
 - **Live Demo:** [https://stranger-mirror.vercel.app](https://stranger-mirror.vercel.app)
-- **Demo Video:** [Add video link here]
-- **Real AnomaPay Transaction (BNB Smart Chain):** [Add BscScan tx link here]
+- **Demo Video:** [Google drive](https://drive.google.com/file/d/1g-EdM8yhHWrXmN2Gs5-5CzFH0TuwoJwm/view)
 - **Repository:** https://github.com/h30h30/stranger-mirror
 
 ## Why Stranger Mirror Exists

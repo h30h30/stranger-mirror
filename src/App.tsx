@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
+  ClipboardPaste,
   LogOut,
   Moon,
   Search,
@@ -15,6 +16,7 @@ import { MirrorReport } from "./components/MirrorReport";
 import { ActionSection } from "./components/ActionSection";
 import { CompareSection } from "./components/CompareSection";
 import { ensureAnomaSdk } from "./lib/anoma";
+import { fetchJsonSafe } from "./lib/http";
 import {
   DEMO_PRESETS,
   analyzeTransfers,
@@ -22,6 +24,31 @@ import {
   type DemoPreset,
   type WalletAnalysis,
 } from "./lib/scoring";
+
+const NO_WALLET_MESSAGE =
+  "No browser wallet detected. Paste any 0x BNB address above, or try one of the sample wallets.";
+
+function formatWalletError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const code =
+    err && typeof err === "object" && "code" in err
+      ? (err as { code?: unknown }).code
+      : undefined;
+
+  if (
+    code === 4001 ||
+    /user rejected|rejected the request|user denied|cancelled|canceled/i.test(raw)
+  ) {
+    return "Connection canceled in your wallet.";
+  }
+  if (code === -32002 || /already pending/i.test(raw)) {
+    return "Check your wallet app to finish the pending connection request.";
+  }
+  if (/provider not found|no provider|@wagmi\/core/i.test(raw)) {
+    return NO_WALLET_MESSAGE;
+  }
+  return "Could not connect to a wallet. Paste a 0x address above instead.";
+}
 
 export default function App() {
   const [inputAddress, setInputAddress] = useState("");
@@ -93,15 +120,14 @@ export default function App() {
     setActivePresetId(null);
 
     try {
-      const res = await fetch(`/api/analyze?address=${encodeURIComponent(trimmed)}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not analyze wallet.");
-      }
-      setAnalysis(data as WalletAnalysis);
+      const data = await fetchJsonSafe<WalletAnalysis>(
+        `/api/analyze?address=${encodeURIComponent(trimmed)}`,
+        "Could not analyze this wallet"
+      );
+      setAnalysis(data);
       window.setTimeout(() => scrollToId("mirror-report"), 60);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unexpected error.");
+      setError(err instanceof Error ? err.message : "Could not analyze this wallet.");
     } finally {
       setLoading(false);
     }
@@ -127,20 +153,35 @@ export default function App() {
   }
 
   function handleWalletClick() {
+    setError(null);
+
     if (isConnected && connectedAddress) {
       setInputAddress(connectedAddress);
       runLiveAnalysis(connectedAddress);
       return;
     }
 
-    const injectedConnector = connectors[0];
-    if (!injectedConnector) {
-      setError("No browser wallet detected. Paste any 0x wallet address instead.");
+    const hasWindowEthereum =
+      typeof window !== "undefined" &&
+      Boolean((window as Window & { ethereum?: unknown }).ethereum);
+
+    // EIP-6963 wallets register with type "injected" and a custom RDNS id (not "injected").
+    const eip6963Connector = connectors.find(
+      (c) => c.type === "injected" && c.id !== "injected"
+    );
+    const defaultInjected = connectors.find((c) => c.id === "injected");
+    const wcConnector = connectors.find((c) => c.id === "walletConnect");
+
+    const injectedTarget = eip6963Connector ?? (hasWindowEthereum ? defaultInjected : undefined);
+    const target = injectedTarget ?? wcConnector;
+
+    if (!target) {
+      setError(NO_WALLET_MESSAGE);
       return;
     }
 
     connect(
-      { connector: injectedConnector },
+      { connector: target },
       {
         onSuccess(data) {
           const addr = data.accounts[0];
@@ -150,10 +191,28 @@ export default function App() {
           }
         },
         onError(err) {
-          setError(err.message);
+          setError(formatWalletError(err));
         },
       }
     );
+  }
+
+  async function handlePasteClick() {
+    setError(null);
+    if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
+      setError("Clipboard access is unavailable. Long-press the input box to paste.");
+      return;
+    }
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setError("Your clipboard is empty. Copy a 0x address first.");
+        return;
+      }
+      setInputAddress(text);
+    } catch {
+      setError("Clipboard access was blocked. Long-press the input box to paste.");
+    }
   }
 
   function handleClearReport() {
@@ -239,13 +298,23 @@ export default function App() {
                 <input
                   id="bsc-address-input"
                   type="text"
-                  className="mono"
+                  className="mono has-paste"
                   value={inputAddress}
                   onChange={(e) => setInputAddress(e.target.value)}
                   placeholder="Paste a 0x wallet address"
                   autoComplete="off"
                   spellCheck={false}
                 />
+                <button
+                  type="button"
+                  className="paste-btn"
+                  onClick={handlePasteClick}
+                  aria-label="Paste address from clipboard"
+                  title="Paste address"
+                >
+                  <ClipboardPaste size={15} />
+                  <span>Paste</span>
+                </button>
               </div>
 
               <div className="inspect-actions">

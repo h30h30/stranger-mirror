@@ -1,4 +1,4 @@
-import { analyzeBscWallet } from "../src/lib/alchemyBsc";
+import { analyzeBscWallet } from "../src/lib/alchemyBsc.js";
 
 interface ReqLike {
   query?: Record<string, string | string[] | undefined>;

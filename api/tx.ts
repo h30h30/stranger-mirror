@@ -1,4 +1,4 @@
-import { inspectBscTransaction } from "../src/lib/bscTx";
+import { inspectBscTransaction } from "../src/lib/bscTx.js";
 
 interface ReqLike {
   query?: Record<string, string | string[] | undefined>;

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { AlertTriangle, Eye, EyeOff, Search } from "lucide-react";
 import type { BscTxInspection } from "../lib/bscTx";
+import { fetchJsonSafe } from "../lib/http";
 import { shortAddr } from "../lib/scoring";
 
 const SAMPLE_SHIELDED_TX = {
@@ -38,12 +39,11 @@ export function CompareSection() {
     setTxLoading(true);
     setTxError(null);
     try {
-      const res = await fetch(`/api/tx?hash=${encodeURIComponent(trimmed)}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not fetch transaction.");
-      }
-      setLiveTx(data as BscTxInspection);
+      const data = await fetchJsonSafe<BscTxInspection>(
+        `/api/tx?hash=${encodeURIComponent(trimmed)}`,
+        "Could not inspect this transaction"
+      );
+      setLiveTx(data);
       setMode("live");
     } catch (err) {
       setTxError(err instanceof Error ? err.message : "Failed to inspect transaction.");

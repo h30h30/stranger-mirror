@@ -497,8 +497,36 @@ a {
   outline: none;
 }
 
+.inspect-well input.has-paste {
+  padding-right: 88px;
+}
+
 .inspect-well input:focus {
   border-color: var(--ink);
+}
+
+.paste-btn {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.paste-btn:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+  background: var(--surface);
 }
 
 .inspect-actions {

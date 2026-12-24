@@ -1,4 +1,4 @@
-import { analyzeTransfers, type NormalizedTransfer, type WalletAnalysis } from "./scoring";
+import { analyzeTransfers, type NormalizedTransfer, type WalletAnalysis } from "./scoring.js";
 
 interface AlchemyRawTransfer {
   hash?: string;
